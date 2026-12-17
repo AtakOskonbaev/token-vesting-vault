@@ -1,94 +1,203 @@
 # Token Vesting Vault
 
-A single ERC-20 vault that releases tokens to many beneficiaries (team, investors, advisors) on a **cliff + linear** schedule, with optional revocation by the project owner.
+Token Vesting Vault is a Solidity smart contract designed to distribute ERC-20 tokens to multiple beneficiaries over a predefined period of time.
 
-Built with Solidity 0.8, OpenZeppelin v5 (`Ownable`, `SafeERC20`, `ReentrancyGuard`) and Foundry.
+The contract supports cliff periods, linear vesting, optional revocation, and beneficiary transfers. It can be used for distributing tokens among team members, investors, and advisors.
 
-## How vesting works
+## Tech Stack
 
-```
-t <  start + cliff       ->  vested = 0
-t >= start + duration    ->  vested = total
-otherwise                ->  vested = total * (t - start) / duration      (rounds down)
-```
+- Solidity 0.8.x
+- OpenZeppelin Contracts v5
+- Foundry
 
-`t` is `block.timestamp`, or the revocation time if the schedule was revoked. The cliff does **not** shift the linear curve: when the cliff ends, everything accrued since `start` unlocks at once.
+## Features
 
-Example: 1,000,000 tokens, 12-month cliff, 48-month total duration.
+- Multiple vesting schedules within a single vault
+- Configurable cliff and vesting duration
+- Linear token distribution
+- Optional schedule revocation
+- Transferable vesting schedules
+- Withdrawal of unallocated tokens
+- Protection against reentrancy and over-allocation
+- Unit, fuzz, and invariant testing
 
-| Month | Vested | Unlocked this period |
-|---|---|---|
-| 0–11 | 0 | 0 |
-| 12 (cliff ends) | 250,000 | 250,000 (one jump) |
-| 24 | 500,000 | linear |
-| 36 | 750,000 | linear |
-| 48+ | 1,000,000 | linear, then capped |
+## Vesting Mechanism
 
-```
-vested
-1.00M |                                    ________
-0.75M |                            _______/
-0.50M |                    _______/
-0.25M |            |______/
-    0 |____________|
-      0           12          24          36          48  months
-                cliff
+The amount of vested tokens depends on the current timestamp, the start date, the cliff period, and the total vesting duration.
+
+```text
+t <  start + cliff       → vested = 0
+t >= start + duration    → vested = total
+otherwise                → vested = total * (t - start) / duration
 ```
 
-## API
+Where `t` represents the current block timestamp or the revocation timestamp if the schedule has been revoked.
 
-| Function | Who | What |
-|---|---|---|
-| `createSchedule(beneficiary, amount, start, cliff, duration, revocable)` | owner | creates a schedule backed by unallocated tokens in the vault |
-| `vestedAmount(id)` / `releasable(id)` | anyone | view the formula |
-| `release(id)` | anyone | pays `releasable` to the **beneficiary** (bots can trigger it) |
-| `revoke(id)` | owner | returns the unvested part to the owner and freezes vesting |
-| `withdrawUnallocated(to)` | owner | rescues tokens not promised to anyone |
-| `schedulesOf(addr)` | anyone | schedule ids owned by an address |
-| `transferSchedule(id, newBeneficiary)` | beneficiary | moves a schedule to a new wallet |
+Tokens accumulate from the beginning of the vesting period. Once the cliff ends, all accumulated tokens become available immediately. The remaining tokens are unlocked linearly until the end of the schedule.
 
-## Running the tests
+### Example
+
+Consider a vesting schedule with the following parameters.
+
+- Total allocation — 1,000,000 tokens
+- Cliff period — 12 months
+- Vesting duration — 48 months
+
+| Month | Vested Tokens | Percentage |
+|-------|--------------:|-----------:|
+| 0–11  | 0             | 0%         |
+| 12    | 250,000       | 25%        |
+| 24    | 500,000       | 50%        |
+| 36    | 750,000       | 75%        |
+| 48+   | 1,000,000     | 100%       |
+
+After the first 12 months, 25% of the total allocation becomes available. The remaining 75% is gradually unlocked over the next 36 months.
+
+## Contract Functions
+
+| Function | Access | Description |
+|----------|--------|-------------|
+| `createSchedule()` | Owner | Creates a new vesting schedule using available tokens |
+| `vestedAmount()` | Public | Returns the total amount of vested tokens |
+| `releasable()` | Public | Returns the amount currently available for withdrawal |
+| `release()` | Public | Transfers available tokens to the beneficiary |
+| `revoke()` | Owner | Revokes a revocable schedule and returns unvested tokens |
+| `withdrawUnallocated()` | Owner | Withdraws tokens that have not been allocated |
+| `schedulesOf()` | Public | Returns all schedule IDs associated with an address |
+| `transferSchedule()` | Beneficiary | Transfers a vesting schedule to another address |
+
+## Project Structure
+
+```text
+token-vesting-vault/
+├── src/
+│   └── VestingVault.sol
+├── test/
+│   ├── VestingVault.t.sol
+│   ├── invariant/
+│   │   └── VestingInvariant.t.sol
+│   └── mocks/
+│       ├── CallbackToken.sol
+│       └── MockERC20.sol
+├── foundry.toml
+├── setup.sh
+└── README.md
+```
+
+## Installation
+
+Make sure [Foundry](https://getfoundry.sh/) is installed on your system.
+
+Clone the repository.
 
 ```bash
-./setup.sh          # git init + forge install forge-std & OpenZeppelin, build, test
-forge test -vvv     # afterwards
-forge coverage      # coverage report
+git clone https://github.com/AtakOskonbaev/token-vesting-vault.git
+cd token-vesting-vault
 ```
 
-The suite has 20+ unit tests, a fuzz test and two invariant tests:
+Run the setup script to install dependencies, compile the contracts, and execute the tests.
 
-- every row of the spec's formula table, rounding, cliff == duration, retroactive start
-- multiple releases add up to exactly `total`
-- revoke before the cliff, in the middle, after a partial release and after the end
-- over-allocation is impossible
-- access control for every privileged function
-- re-entrancy with an ERC-777-style callback token
-- fuzz: `vestedAmount` never exceeds `total` and never decreases over time
-- invariants: `balance >= totalAllocated`, and `totalAllocated` equals what all schedules still owe
+```bash
+./setup.sh
+```
 
-## Security model
+Alternatively, you can build the project manually after installing the dependencies.
 
-**Roles.** The owner creates and revokes schedules and withdraws surplus. Beneficiaries can only transfer their own schedule. Anyone can trigger `release`, but tokens always go to the beneficiary.
+```bash
+forge build
+```
 
-**If the owner is malicious or the owner key is stolen:**
-- they can revoke every *revocable* schedule and take the unvested part. Already vested tokens stay with beneficiaries.
-- they **cannot** touch non-revocable schedules, vested tokens or tokens promised to anyone: `withdrawUnallocated` only sends `balance - totalAllocated`.
-- mitigation in production: put the owner behind a multisig or timelock, and make investor schedules non-revocable.
+## Testing
 
-**Risks covered:**
-- *Re-entrancy:* `nonReentrant` plus Checks → Effects → Interactions. `released` and `totalAllocated` are updated before any transfer. Tested with a callback token.
-- *Over-promising:* `createSchedule` requires `balance - totalAllocated >= amount`.
-- *Overflow:* Solidity 0.8 checked arithmetic. Time maths is done in `uint256`.
-- *Precision:* multiply before divide, always rounding down (the vault never pays more than it owes).
-- *Unsafe tokens:* `SafeERC20` handles tokens that return `false` or nothing.
+Run the complete test suite.
 
-**Not covered:**
-- fee-on-transfer and rebasing tokens: the vault's accounting assumes the balance changes by exactly the transferred amount.
-- the owner could renounce ownership, leaving surplus tokens stuck (vested tokens are still claimable).
-- `schedulesOf` arrays are unbounded. Fine for normal use, but don't give one address thousands of schedules.
+```bash
+forge test -vvv
+```
 
-## Known limitations
+Generate a coverage report.
 
-- one token per vault
-- revocation is all-or-nothing for the unvested part (no partial revoke)
-- timestamps can be nudged by validators by a few seconds, which is irrelevant at vesting time scales
+```bash
+forge coverage
+```
+
+The project includes more than 20 unit tests, a fuzz test, and two invariant tests.
+
+### Unit Tests
+
+- Vesting calculations and rounding
+- Cliff and duration boundary conditions
+- Retroactive vesting schedules
+- Multiple token releases
+- Schedule revocation at different stages
+- Prevention of token over-allocation
+- Access control
+- Reentrancy protection using a callback token
+
+### Fuzz Testing
+
+Fuzz testing verifies that the vested amount never exceeds the total allocation and never decreases as time progresses.
+
+### Invariant Testing
+
+Two accounting properties are continuously checked during invariant testing.
+
+- The vault balance must always cover all outstanding allocations.
+- `totalAllocated` must equal the sum of all remaining token obligations across vesting schedules.
+
+## Security Considerations
+
+### Access Control
+
+The contract uses OpenZeppelin's `Ownable` implementation to restrict administrative operations.
+
+The owner can create schedules, revoke eligible schedules, and withdraw unallocated tokens.
+
+Beneficiaries can transfer their own schedules to another address. Anyone can trigger a token release, but the funds are always transferred to the designated beneficiary.
+
+### Reentrancy Protection
+
+The contract uses `ReentrancyGuard` together with the Checks-Effects-Interactions pattern.
+
+Internal accounting variables are updated before external token transfers are performed.
+
+### Token Allocation
+
+The vault checks whether sufficient unallocated tokens are available before creating a new vesting schedule.
+
+```solidity
+balance - totalAllocated >= amount
+```
+
+This prevents the contract from allocating more tokens than it holds.
+
+### Arithmetic and Precision
+
+Solidity 0.8.x provides built-in overflow and underflow checks. Timestamp calculations use `uint256`, and vesting calculations perform multiplication before division to minimize precision loss.
+
+### Token Transfers
+
+OpenZeppelin's `SafeERC20` library is used to handle ERC-20 transfers, including tokens with non-standard return values.
+
+### Owner Privileges
+
+If the owner's private key is compromised, an attacker could revoke eligible schedules and withdraw their unvested portions.
+
+Already vested tokens and non-revocable allocations remain protected under the intended contract logic.
+
+For production deployments, a multisig wallet or timelock is recommended for administrative operations.
+
+## Limitations
+
+- Each vault supports a single ERC-20 token.
+- Partial revocation is not supported.
+- Fee-on-transfer and rebasing tokens are not supported.
+- Renouncing ownership may permanently lock unallocated tokens.
+- Large numbers of schedules associated with a single address may increase query costs.
+- Vesting calculations depend on `block.timestamp`.
+
+## Dependencies
+
+- [OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts)
+- [Forge Standard Library](https://github.com/foundry-rs/forge-std)
+- [Foundry](https://github.com/foundry-rs/foundry)
